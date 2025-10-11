@@ -29,16 +29,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 class WindowManager:
     def __init__(self):
-        self.active_windows = {}  # profile_id -> driver
+        self.active_windows = {}
         self.lock = threading.Lock()
         self.current_active = None
         self.rotation_thread = None
         self.stop_flag = False
         
-    def add_window(self, profile_id, driver):
+    def add_window(self, profile_id, driver, array_pos):
         """Add a window to the rotation queue"""
         with self.lock:
-            self.active_windows[profile_id] = driver
+            self.active_windows[profile_id] = (driver, array_pos)
             if not self.rotation_thread:
                 self.stop_flag = False
                 self.rotation_thread = threading.Thread(target=self._rotate_windows, daemon=True)
@@ -52,51 +52,66 @@ class WindowManager:
 
     def _rotate_windows(self):
         """Continuously rotate windows to give each profile time in focus"""
-        min_size = (270, 180)  # Minimized size
+        min_size = (270, 180)  # Minimized size  
         full_size = (1200, 800)  # Full size when active
-        
+
         while not self.stop_flag:
             with self.lock:
                 if not self.active_windows:
                     time.sleep(1)
                     continue
-                
-                # Get list of profile IDs
+
+                # Get list of profile IDs to rotate through
                 profile_ids = list(self.active_windows.keys())
-                
-                # Rotate through each window
-                for profile_id in profile_ids:
-                    if self.stop_flag:
-                        break
-                        
-                    driver = self.active_windows.get(profile_id)
-                    if not driver:
+
+            # Rotate through each window
+            for profile_id in profile_ids:
+                if self.stop_flag:
+                    break
+
+                with self.lock:
+                    window_data = self.active_windows.get(profile_id)
+                    if not window_data:
                         continue
                         
-                    try:
-                        # Maximize current window
-                        driver.set_window_size(*full_size)
-                        driver.set_window_position(0, 0)  # Move to front
-                        
-                        # Keep it active for a few seconds
-                        time.sleep(random.uniform(2, 3))
-                        
-                        # Minimize window unless it's processing important content
-                        driver.set_window_size(*min_size)
-                        
-                    except Exception:
-                        continue
-            
-            # Small delay between rotations
-            time.sleep(random.uniform(0.5, 1.0))
+                    driver, position = window_data
+
+                try:
+                    # Maximize current window
+                    driver.set_window_size(*full_size)
+                    driver.set_window_position(0, 0)
+
+                    # Keep it active for a few seconds
+                    time.sleep(random.uniform(2, 3))
+
+                    # Minimize window and restore to original position
+                    driver.set_window_size(*min_size)
+                    driver.set_window_position(*position)
+
+                except Exception as e:
+                    print(f"Error rotating window for profile {profile_id}: {e}")
+                    continue
+
+                # Small delay between rotations
+                time.sleep(random.uniform(0.5, 1.0))
 
     def stop(self):
         """Stop the window rotation"""
         self.stop_flag = True
         if self.rotation_thread:
             self.rotation_thread.join(timeout=2)
+            
+            # Restore all windows to minimized state
+            with self.lock:
+                for profile_id, (driver, position) in self.active_windows.items():
+                    try:
+                        driver.set_window_size(270, 180)
+                        driver.set_window_position(*position)
+                    except:
+                        pass
+                        
             self.rotation_thread = None
-        self.active_windows.clear()
+            self.active_windows.clear()
 # ================= END LAZY LOADING SOLUTION ===================
 
 # Initialize colorama
@@ -347,16 +362,25 @@ def run_story_viewer(profile, links, num_loops, index, profiles, window_manager,
             """
         },
     )
-    client.arrange_tile_opened_profile(adaptive=1)
+    #client.arrange_tile_opened_profile(adaptive=1)
     
     # # Set initial minimized size
-    # min_width, min_height = 270, 180
-    # driver.set_window_size(min_width, min_height)
+    min_width = 270
+    min_height = 180
+
+    # Grid layout logic (5 per row, 4 rows max)
+    columns = 5
+    x = (index % columns) * min_width
+    y = (index // columns) * min_height
+
+    # Apply window size and position
+    driver.set_window_size(min_width, min_height)
+    driver.set_window_position(x, y)
     
     # Add this window to the rotation manager
-    #window_manager.add_window(profile_id, driver)
-    
-    print(f"✅ Profile {profile['name']} launched (added to rotation).")
+    window_manager.add_window(profile_id, driver, (x, y))
+
+    print(f"✅ Profile {profile['name']} launched.")
     handle_login_issues(driver=driver, profile=profile)
 
     try:
@@ -365,7 +389,6 @@ def run_story_viewer(profile, links, num_loops, index, profiles, window_manager,
                 handle_login_issues(driver=driver, profile=profile)
 
             for group_url in links:
-                print(f"💻 [{profile['name']}] Loop {loop + 1} visiting group: {group_url}")
                 driver.get(group_url)
                 time.sleep(random.uniform(3, 5))
 
@@ -460,6 +483,8 @@ def run_story_viewer(profile, links, num_loops, index, profiles, window_manager,
                 time.sleep(random.uniform(*WAIT_BETWEEN_PAGES))
 
             time.sleep(random.uniform(3, 6))
+            driver.refresh()
+            time.sleep(random.uniform(5, 8))
 
     except Exception as e:
         print(f"[{profile['name']}] ❌ Error: {e}")
@@ -487,7 +512,6 @@ def main(num_loops, page, limit,  max_workers , links, photos_to_scroll=300, reu
         return
 
     print(f"✅ Found {len(profiles)} profiles on page {page} (limit: {limit})")
-    print(f"Launching profiles from page {page}...")
     
     window_manager = WindowManager()
 
@@ -629,13 +653,13 @@ class BotUI:
             ("Photos to Scroll","350")
         ]:
             tk.Label(left, text=label, fg=style_fg, bg="#0f1720").pack(anchor="w")
-            e = tk.Entry(left, width=25, bg=entry_bg, fg=style_fg, insertbackground=style_fg)
+            e = tk.Entry(left, width=20, bg=entry_bg, fg=style_fg, insertbackground=style_fg)
             e.insert(0, default)
             e.pack(anchor="w", pady=2)
             self.entries[label] = e
 
         tk.Label(left, text="Links File Path", fg=style_fg, bg="#0b1220").pack(anchor="w")
-        self.links_path = tk.Entry(left, width=25, bg=entry_bg, fg=style_fg, insertbackground=style_fg)
+        self.links_path = tk.Entry(left, width=20, bg=entry_bg, fg=style_fg, insertbackground=style_fg)
         self.links_path.pack(anchor="w", pady=2)
         tk.Button(left, text="Browse", command=self.browse_file, bg=button_bg, fg=style_fg).pack(anchor="w")
 
@@ -651,7 +675,7 @@ class BotUI:
 
         tk.Label(right, text="📜 Logs", fg=style_fg, bg="#071017").pack(anchor="w")
         self.log_box = scrolledtext.ScrolledText(
-            right, wrap=tk.WORD, height=35, width=100,
+            right, wrap=tk.WORD, height=25, width=80,
             bg=style_bg, fg=style_fg, insertbackground=style_fg
         )
         # Slightly different tint for log text
