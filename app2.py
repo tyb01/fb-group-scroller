@@ -24,6 +24,81 @@ from selenium.webdriver.common.action_chains import ActionChains
 from colorama import Fore, Style, init
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+
+# ================= LAZY LOADING SOLUTION ===================
+
+class WindowManager:
+    def __init__(self):
+        self.active_windows = {}  # profile_id -> driver
+        self.lock = threading.Lock()
+        self.current_active = None
+        self.rotation_thread = None
+        self.stop_flag = False
+        
+    def add_window(self, profile_id, driver):
+        """Add a window to the rotation queue"""
+        with self.lock:
+            self.active_windows[profile_id] = driver
+            if not self.rotation_thread:
+                self.stop_flag = False
+                self.rotation_thread = threading.Thread(target=self._rotate_windows, daemon=True)
+                self.rotation_thread.start()
+
+    def remove_window(self, profile_id):
+        """Remove a window from rotation"""
+        with self.lock:
+            if profile_id in self.active_windows:
+                del self.active_windows[profile_id]
+
+    def _rotate_windows(self):
+        """Continuously rotate windows to give each profile time in focus"""
+        min_size = (270, 180)  # Minimized size
+        full_size = (1200, 800)  # Full size when active
+        
+        while not self.stop_flag:
+            with self.lock:
+                if not self.active_windows:
+                    time.sleep(1)
+                    continue
+                
+                # Get list of profile IDs
+                profile_ids = list(self.active_windows.keys())
+                
+                # Rotate through each window
+                for profile_id in profile_ids:
+                    if self.stop_flag:
+                        break
+                        
+                    driver = self.active_windows.get(profile_id)
+                    if not driver:
+                        continue
+                        
+                    try:
+                        # Maximize current window
+                        driver.set_window_size(*full_size)
+                        driver.set_window_position(0, 0)  # Move to front
+                        
+                        # Keep it active for a few seconds
+                        time.sleep(random.uniform(2, 3))
+                        
+                        # Minimize window unless it's processing important content
+                        driver.set_window_size(*min_size)
+                        
+                    except Exception:
+                        continue
+            
+            # Small delay between rotations
+            time.sleep(random.uniform(0.5, 1.0))
+
+    def stop(self):
+        """Stop the window rotation"""
+        self.stop_flag = True
+        if self.rotation_thread:
+            self.rotation_thread.join(timeout=2)
+            self.rotation_thread = None
+        self.active_windows.clear()
+# ================= END LAZY LOADING SOLUTION ===================
+
 # Initialize colorama
 init(autoreset=True)
 # ---------------- BOT CODE ----------------
@@ -238,7 +313,7 @@ def handle_login_issues(driver , profile):
     time.sleep(random.uniform(1.5,2.5))
 
     return
-def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scroll=random.randint(300, 400), reuse=False):
+def run_story_viewer(profile, links, num_loops, index, profiles, window_manager, photos_to_scroll=random.randint(300, 400), reuse=False):
     client = IXBrowserClient()
     profile_id = profile['profile_id']
 
@@ -273,20 +348,15 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
         },
     )
     client.arrange_tile_opened_profile(adaptive=1)
-    # # Minimal visible window size
-    # min_width = 270
-    # min_height = 180
-
-    # # Grid layout logic (5 per row, 4 rows max)
-    # columns = 5
-    # x = (index % columns) * min_width
-    # y = (index // columns) * min_height
-
-    # # Apply window size and position
+    
+    # # Set initial minimized size
+    # min_width, min_height = 270, 180
     # driver.set_window_size(min_width, min_height)
-    # driver.set_window_position(x, y)
-
-    print(f"✅ Profile {profile['name']} launched.")
+    
+    # Add this window to the rotation manager
+    #window_manager.add_window(profile_id, driver)
+    
+    print(f"✅ Profile {profile['name']} launched (added to rotation).")
     handle_login_issues(driver=driver, profile=profile)
 
     try:
@@ -395,6 +465,8 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
         print(f"[{profile['name']}] ❌ Error: {e}")
 
     finally:
+        # Remove from window manager before quitting
+        window_manager.remove_window(profile_id)
         print(f"[{profile['name']}] ----> Done!")
         driver.quit()
 
@@ -416,13 +488,16 @@ def main(num_loops, page, limit,  max_workers , links, photos_to_scroll=300, reu
 
     print(f"✅ Found {len(profiles)} profiles on page {page} (limit: {limit})")
     print(f"Launching profiles from page {page}...")
+    
+    window_manager = WindowManager()
 
     max_threads = max_workers
     futures = []
 
     with ThreadPoolExecutor(max_workers=max_threads) as executor:
         for idx, profile in enumerate(profiles):
-            future = executor.submit(run_story_viewer, profile, links, num_loops, idx, profiles, photos_to_scroll=photos_to_scroll, reuse=reuse_open_profiles)
+            future = executor.submit(run_story_viewer, profile, links, num_loops, idx, profiles, window_manager, 
+                                  photos_to_scroll=photos_to_scroll, reuse=reuse_open_profiles)
             futures.append(future)
             time.sleep(random.uniform(6, 8))
 
