@@ -29,8 +29,8 @@ init(autoreset=True)
 # ---------------- BOT CODE ----------------
 
 # Deployment Information
-deployment_id = "AKfycbz-8hE1XbF4oFfLYAt7sfwAsxz0mMc8TUP6e7zVV8HGVN2so3leoC0Thc5Cz_UqxDjH"
-app_url = "https://script.google.com/macros/s/AKfycbz-8hE1XbF4oFfLYAt7sfwAsxz0mMc8TUP6e7zVV8HGVN2so3leoC0Thc5Cz_UqxDjH/exec"
+deployment_id = "AKfycbxC2V9-qoJNrOw8lmLTQnW6ckhbIa5qMI_z-KQp8TdYxVYrw0BUxmwJm33ozVgRA6erCw"
+app_url = "https://script.google.com/macros/s/AKfycbxC2V9-qoJNrOw8lmLTQnW6ckhbIa5qMI_z-KQp8TdYxVYrw0BUxmwJm33ozVgRA6erCw/exec"
 summary_app_url= "https://script.google.com/macros/s/AKfycbwXQPV4-V3t3tcuyy22OMKP-LHAkLYvzj0sl6mKMXc0ltu1aneMtb-zufpL20Z0CTE-Ug/exec"
 secrets_deployment_id = "AKfycbzm1Z10Xs8XNxurvFW_qLR3-vG4at2wmi4Ot6lVnM8pmu2tsfEW2JxXj2gZBlDsmVXj4A"
 secrets_app_url = "https://script.google.com/macros/s/AKfycbzm1Z10Xs8XNxurvFW_qLR3-vG4at2wmi4Ot6lVnM8pmu2tsfEW2JxXj2gZBlDsmVXj4A/exec"
@@ -47,7 +47,7 @@ def get_env_variable(key):
     
 #secrets
 try:
-    email_sending_endpoint = get_env_variable("email_sending_endpoint")
+    email_sending_endpoint = get_env_variable("email_sending_endpoint_groups")
 except Exception as e:
     print(f"Error while accessing secrets: {e}")
     email_sending_endpoint = None
@@ -56,6 +56,7 @@ def validate_email(email):
     url = app_url
     try:
         response = requests.get(url)
+        print(response)
         if response.status_code != 200:
             print(f"Email validation failed: Server returned status {response.status_code}")
             return False
@@ -126,13 +127,61 @@ def send_code(user_email, code):
         return False
 #==================END VALIDATION===================
 
-WAIT_PER_PHOTO = (2, 3)
-WAIT_BETWEEN_PAGES = (3, 5)
-MAX_RETRIES = 3
-already_opened_profiles = {}
-f = Fingerprint()
-f.language_type = 2
-f.language = "us"
+# ====== CONFIG ======
+WAIT_PER_PHOTO = (1.5, 2.8)           # stay time on photo
+WAIT_SCROLL = (0.8, 1.4)              # pause between scrolls
+WAIT_BETWEEN_PAGES = (6, 10)          # pause after each group page
+SCROLL_DISTANCE_RANGE = (750, 850)    # per small scroll
+PHOTOS_TARGET = 400                   # aim to view ~400 photos per group
+MAX_SCROLL_ATTEMPTS_FACTOR = 4        # attempt multiplier
+IDLE_EVERY = 25                       # after every 25 photos, idle for few seconds
+IDLE_DURATION = (4, 8)                # idle time range
+already_opened_profiles = {}          # profile_id -> open_result
+MAX_RETRIES = 3                       # max retries to open profile
+stagnant_attempts = 0
+MAX_STAGNANT_ATTEMPTS = 5  # e.g., after 5 stagnant checks, stop
+
+# ====================
+import random
+import time
+
+def simulate_human_scroll(driver, total_scroll=300):
+
+    try:
+        steps = random.randint(3,6)
+        remaining = total_scroll
+
+        for i in range(steps):
+            if i == steps - 1:
+                delta_y = remaining
+            else:
+                part = total_scroll / steps
+                delta_y = random.uniform(0.6, 1.4) * part
+                remaining -= delta_y
+
+            driver.execute_script("""
+                const deltaY = arguments[0];
+                const elements = document.querySelectorAll('*');
+                const randomEl = elements[Math.floor(Math.random() * elements.length)];
+                
+                // Dispatch a fake wheel event for realism
+                const evt = new WheelEvent('wheel', {
+                    deltaY: deltaY,
+                    bubbles: true,
+                    cancelable: true
+                });
+                if (randomEl) randomEl.dispatchEvent(evt);
+
+                // Actually scroll the window (or body) for visible movement
+                window.scrollBy({ top: deltaY, behavior: 'auto' });
+            """, delta_y)
+
+            # Small random pause for human-like pacing
+            time.sleep(random.uniform(0.05, 0.25))
+
+    except Exception as e:
+        print("Human scroll simulation failed")
+
 def handle_login_issues(driver , profile):
     
     driver.get("https://www.facebook.com")
@@ -189,17 +238,14 @@ def handle_login_issues(driver , profile):
     time.sleep(random.uniform(1.5,2.5))
 
     return
+def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scroll=random.randint(300, 400), reuse=False):
+    client = IXBrowserClient()
+    profile_id = profile['profile_id']
 
-def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scroll= random.randint(300,400), reuse=False):
-
-    client      = IXBrowserClient()
-    profile_id  = profile['profile_id']
-
-    # Opening profile
+    # Open profile if not reused
     if not reuse or str(profile_id) not in already_opened_profiles:
-
         for attempt in range(MAX_RETRIES):
-            open_result = client.open_profile_with_random_fingerprint(profile_id=profile_id, fingerprint_config=f)
+            open_result = client.open_profile(profile_id=profile_id, load_extensions=False, disable_extension_welcome_page=False)
             if open_result:
                 already_opened_profiles[str(profile_id)] = open_result
                 break
@@ -221,11 +267,12 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
         {
             "source": """
                 Object.defineProperty(navigator, 'webdriver', {
-                get: () => undefined
+                    get: () => undefined
                 })
             """
         },
     )
+    client.arrange_tile_opened_profile(adaptive=1)
     # # Minimal visible window size
     # min_width = 270
     # min_height = 180
@@ -238,10 +285,9 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
     # # Apply window size and position
     # driver.set_window_size(min_width, min_height)
     # driver.set_window_position(x, y)
-    client.arrange_tile_opened_profile(adaptive=True)
+
     print(f"✅ Profile {profile['name']} launched.")
-    
-    handle_login_issues(driver=driver , profile=profile)
+    handle_login_issues(driver=driver, profile=profile)
 
     try:
         for loop in range(num_loops):
@@ -255,10 +301,8 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
 
                 # Check login status
                 is_logged_out = driver.execute_script("""
-                            Array.from(document.querySelectorAll('span')).some(function(el) {
-                            return el.textContent.trim().toLowerCase() === 'log in';
-                        });
-
+                    return Array.from(document.querySelectorAll('span'))
+                        .some(el => el.textContent.trim().toLowerCase() === 'log in');
                 """)
                 if is_logged_out:
                     print(f"[{profile['name']}] ⛔ Logged out. Please login manually within 10 minutes.")
@@ -268,36 +312,38 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
                 print(f"[{profile['name']}] 🧭 Starting natural scroll in group to see photos...")
 
                 seen_photos = set()
-                scroll_attempts = 0
                 last_scroll_height = 0
 
-                while len(seen_photos) < photos_to_scroll and scroll_attempts < photos_to_scroll * 4:
-                    scroll_attempts += 1
+                while len(seen_photos) < int(photos_to_scroll) :
 
-                    # Scroll small random distances for natural movement
-                    scroll_distance = random.randint(300, 800)
-                    driver.execute_script(f"window.scrollBy(0, {scroll_distance});")
-                    time.sleep(random.uniform(0.8, 2.0))
+                    scroll_distance = random.randint(*SCROLL_DISTANCE_RANGE)
+                    simulate_human_scroll(driver, scroll_distance)
+                    time.sleep(random.uniform(*WAIT_SCROLL))
+                    simulate_human_scroll(driver)
+                    time.sleep(random.uniform(*WAIT_SCROLL))
+
+                    # Allow lazy-loaded images to appear
+                    time.sleep(random.uniform(0.5, 1.0))
 
                     # Collect visible images
                     new_imgs = driver.execute_script("""
-                                                     Array.from(document.querySelectorAll('img'))
-                                                    .filter(img => {
-                                                        const rect = img.getBoundingClientRect();
-                                                        const visible = rect.top < window.innerHeight && rect.bottom > 0;
-                                                        const validSize = (img.naturalWidth || 0) >= 200 && (img.naturalHeight || 0) >= 200;
-                                                        return visible && validSize && img.src && !img.src.startsWith('data:');
-                                                    })
-                                                    .map(img => img.src);
-                                                                        """)
+                        return Array.from(document.querySelectorAll('img'))
+                            .filter(img => {
+                                const rect = img.getBoundingClientRect();
+                                const visible = rect.top < window.innerHeight && rect.bottom > 0;
+                                const validSize = (img.naturalWidth || 0) >= 200 && (img.naturalHeight || 0) >= 200;
+                                return visible && validSize && img.src && !img.src.startsWith('data:');
+                            })
+                            .map(img => img.src);
+                    """)
 
-                    # Simulate pausing when "seeing" a new image
+                    # Simulate viewing new images
                     for src in new_imgs:
                         if src not in seen_photos:
                             seen_photos.add(src)
                             print(f"[{profile['name']}] 👁️ Viewing new image ({len(seen_photos)}/{photos_to_scroll})")
 
-                            # Try to scroll the specific image into center view, then pause
+                            # Scroll image to center
                             try:
                                 driver.execute_script("""
                                     (function(s){
@@ -312,30 +358,35 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
                             except Exception:
                                 pass
 
-                            # Stay on the photo for ~2-3 seconds (natural viewing)
-                            time.sleep(*WAIT_PER_PHOTO)
-                            
-                            # Small nudge after viewing to advance
-                            try:
-                                driver.execute_script("window.scrollBy(0, Math.max(40, Math.floor(window.innerHeight*0.12)));")
-                            except Exception:
-                                pass
+                            # Pause like a real viewer
+                            time.sleep(random.uniform(*WAIT_PER_PHOTO))
+                            simulate_human_scroll(driver)
+
+                            # Small scroll nudge
+                            driver.execute_script("window.scrollBy(0, Math.floor(window.innerHeight * 0.12));")
+
+                            # Occasional idle pause
+                            if len(seen_photos) % IDLE_EVERY == 0:
+                                idle_time = random.uniform(*IDLE_DURATION)
+                                print(f"[{profile['name']}] 💤 Taking short idle break ({idle_time:.1f}s)...")
+                                time.sleep(idle_time)
 
                             if len(seen_photos) >= int(photos_to_scroll):
                                 break
 
-                    # Detect bottom or stagnation
+                    # Detect and handle stagnant scroll
                     current_scroll_height = driver.execute_script("return document.body.scrollHeight;")
+
                     if current_scroll_height == last_scroll_height:
-                        print(f"[{profile['name']}] ⚠️ Reached end or stagnant page.")
-                        break
+                        time.sleep(random.uniform(3, 6))
+                        simulate_human_scroll(driver, random.randint(300, 500))
+                        #driver.execute_script("window.scrollBy(0, Math.floor(window.innerHeight * 0.2));")
+
                     last_scroll_height = current_scroll_height
 
+
                 print(f"[{profile['name']}] ✅ Viewed ~{len(seen_photos)} photos. Refreshing page...")
-                try:
-                    driver.refresh()
-                except Exception:
-                    pass
+
                 time.sleep(random.uniform(*WAIT_BETWEEN_PAGES))
 
             time.sleep(random.uniform(3, 6))
@@ -346,6 +397,7 @@ def run_story_viewer(profile, links, num_loops, index, profiles, photos_to_scrol
     finally:
         print(f"[{profile['name']}] ----> Done!")
         driver.quit()
+
 
 def close_unused_profiles():
     client = IXBrowserClient()
@@ -499,7 +551,7 @@ class BotUI:
             ("Profiles per Page (limit)","2"),
             ("Page Number","1"),
             ("Workers","2"),
-            ("Photos to Scroll","300-400")
+            ("Photos to Scroll","350")
         ]:
             tk.Label(left, text=label, fg=style_fg, bg="#0f1720").pack(anchor="w")
             e = tk.Entry(left, width=25, bg=entry_bg, fg=style_fg, insertbackground=style_fg)
